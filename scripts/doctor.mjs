@@ -1,11 +1,11 @@
 import os from 'node:os';
+import {resolveZipPython} from './delivery.mjs';
 import {
   minimumNodeMajor,
   modelName,
   modelPath,
   nodeMajor,
   readRuntimeStatus,
-  resolveNpm,
   runtimeDir,
 } from './runtime.mjs';
 
@@ -21,11 +21,14 @@ if (nodeMajor() < minimumNodeMajor) {
 }
 
 const status = readRuntimeStatus();
-if (!status.ready) {
+const python = resolveZipPython();
+if (!status.ready || !python) {
   console.error('运行环境尚未完整安装：');
   for (const item of status.missing) console.error(`- ${item}`);
+  if (!python) console.error('- Python 3（字幕 ZIP 需要标准库 zipfile 和 zlib）');
   process.exit(2);
 }
 
 console.log(`ffmpeg：${status.ffmpegPath}；ffprobe：${status.ffprobePath}`);
+console.log(`字幕 ZIP：${python.join(' ')}`);
 console.log('运行环境检查通过');

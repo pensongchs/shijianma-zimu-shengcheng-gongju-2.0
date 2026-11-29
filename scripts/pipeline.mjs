@@ -4,26 +4,28 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {buildTimeline, frameRange, parseSilences, parseWhisperBytes} from './alignment.mjs';
-import {createVideoTimeline} from './delivery.mjs';
+import {createVideoTimeline, resolveZipPython, writeSubtitleZip} from './delivery.mjs';
 import {planChunks, rate, readPcmWav, shiftTimeline, sourceClock, writePcmSlice} from './media-clock.mjs';
 
-export const version = '2.0.0';
+export const version = '3.0.0';
 const execute = (command, args, options = {}) => {
   const result = spawnSync(command, args, {shell: false, maxBuffer: 32 * 1024 * 1024, ...options});
   if (result.error || result.status !== 0) throw result.error || new Error(`${command} 执行失败：${result.stderr || result.status}`);
   return result;
 };
 export const parseArgs = (args) => {
-  const positional = []; let fps = null;
+  const positional = []; let fps = null; let zip = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--fps') {
       fps = rate(args[++i]);
       if (!fps) throw new Error('--fps 需要有效目标帧率，例如 30 或 30000/1001。');
-    } else if (args[i].startsWith('--')) throw new Error(`未知参数：${args[i]}`);
+    } else if (args[i] === '--zip') zip = true;
+    else if (args[i] === '--loose') zip = false;
+    else if (args[i].startsWith('--')) throw new Error(`未知参数：${args[i]}`);
     else positional.push(args[i]);
   }
-  if (!positional[0] || positional.length > 3) throw new Error('用法：输入路径 [当期中文主题] [输出目录] [--fps 30]');
-  return {inputPath: path.resolve(positional[0]), name: positional[1], outputDir: positional[2], fps};
+  if (!positional[0] || positional.length > 3) throw new Error('用法：输入路径 [当期中文主题] [输出目录] [--fps 30] [--zip | --loose]');
+  return {inputPath: path.resolve(positional[0]), name: positional[1], outputDir: positional[2], fps, zip};
 };
 export const resolveDeliveryTheme = (name, inputPath) => {
   const theme = (name?.trim() || path.basename(inputPath, path.extname(inputPath)))
@@ -49,9 +51,11 @@ export const extractTimelineAudio = ({inputPath, wavPath, clock, ffmpeg = 'ffmpe
   return wav;
 };
 
-export const transcribe = ({inputPath, name, outputDir, fps, ffmpeg = 'ffmpeg', ffprobe = 'ffprobe', whisperExecutable, modelPath, modelPreset = 'small'}) => {
+export const transcribe = ({inputPath, name, outputDir, fps, zip = false, ffmpeg = 'ffmpeg', ffprobe = 'ffprobe', whisperExecutable, modelPath, modelPreset = 'small'}) => {
   if (!fs.existsSync(inputPath) || !fs.statSync(inputPath).isFile()) throw new Error(`找不到输入文件：${inputPath}`);
   const safeName = resolveDeliveryTheme(name, inputPath);
+  const zipPython = zip ? resolveZipPython() : null;
+  if (zip && !zipPython) throw new Error('生成字幕 ZIP 需要可运行的 Python 3（含 zipfile 和 zlib）。');
   for (const file of [whisperExecutable, modelPath]) if (!file || !fs.existsSync(file)) throw new Error(`缺少现有转写依赖：${file}`);
   for (const command of [ffmpeg, ffprobe]) execute(command, ['-version'], {stdio: 'ignore'});
   const probe = JSON.parse(execFileSync(ffprobe, ['-v', 'error', '-show_format', '-show_streams', '-of', 'json', inputPath], {encoding: 'utf8'}));
@@ -60,7 +64,7 @@ export const transcribe = ({inputPath, name, outputDir, fps, ffmpeg = 'ffmpeg', 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'subtitle-timecode-v2-'));
   try {
     const wavPath = path.join(tempDir, 'source.wav');
-    console.log(`时间码字幕生成工具2.0：源时间线 ${clock.durationMs}ms；目标 ${clock.fps}fps / ${clock.durationInFrames} 帧。`);
+    console.log(`时间码字幕生成工具 ${version}：源时间线 ${clock.durationMs}ms；目标 ${clock.fps}fps / ${clock.durationInFrames} 帧。`);
     const wav = extractTimelineAudio({inputPath, wavPath, clock, ffmpeg});
     const silence = execute(ffmpeg, ['-hide_banner', '-nostats', '-i', wavPath, '-af', 'silencedetect=noise=-35dB:d=0.08', '-f', 'null', '-'], {encoding: 'utf8'});
     const silences = parseSilences(silence.stderr, clock.durationMs);
@@ -101,16 +105,25 @@ export const transcribe = ({inputPath, name, outputDir, fps, ffmpeg = 'ffmpeg', 
         review: results.flatMap((r) => r.report.review), warnings},
       gaps, detectedSilences: silences, usage: '整片使用 composition 的帧率和总帧数；句子和词元使用绝对起止帧。保留所有间隙，不按字幕段时长相加，不把字幕末尾当作视频结尾。截取片段时全部时间统一减去该片段起点。'};
     const files = [
-      [`${safeName}_自动时间码字幕.srt`, captions.map((c, i) => `${i + 1}\n${formatSrtTime(c.startMs)} --> ${formatSrtTime(c.endMs)}\n${c.text}`).join('\n\n') + '\n'],
-      [`${safeName}_自动动效时间轴.json`, JSON.stringify(timeline, null, 2) + '\n'],
-      [`${safeName}_视频对齐信息.json`, JSON.stringify(manifest, null, 2) + '\n'],
+      ['自动时间码字幕.srt', captions.map((c, i) => `${i + 1}\n${formatSrtTime(c.startMs)} --> ${formatSrtTime(c.endMs)}\n${c.text}`).join('\n\n') + '\n'],
+      ['自动动效时间轴.json', JSON.stringify(timeline, null, 2) + '\n'],
+      ['视频对齐信息.json', JSON.stringify(manifest, null, 2) + '\n'],
     ];
     fs.mkdirSync(dest, {recursive: true});
-    for (const [file, content] of files) fs.writeFileSync(path.join(dest, file), content, 'utf8');
+    const deliveryPaths = [];
+    if (zip) {
+      deliveryPaths.push(writeSubtitleZip(path.join(dest, `${safeName}_时间码字幕包.zip`), files, zipPython));
+    } else {
+      for (const [file, content] of files) {
+        const deliveryPath = path.join(dest, `${safeName}_${file}`);
+        fs.writeFileSync(deliveryPath, content, 'utf8');
+        deliveryPaths.push(deliveryPath);
+      }
+    }
     console.log(`完成：${captions.length} 条字幕，${fineCaptions.length} 个词元，完整时间线 ${clock.durationMs}ms。`);
-    for (const [file] of files) console.log(path.join(dest, file));
+    for (const deliveryPath of deliveryPaths) console.log(deliveryPath);
     console.log(`需复核词元：${manifest.alignment.review.length}；自动时间码不等同于逐帧听音验收。`);
     for (const warning of warnings) console.log(`提示：${warning}`);
-    return {timeline, manifest, files: files.map(([file]) => path.join(dest, file))};
+    return {timeline, manifest, files: deliveryPaths};
   } finally { fs.rmSync(tempDir, {recursive: true, force: true}); }
 };

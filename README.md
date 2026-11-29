@@ -1,16 +1,18 @@
-# 时间码字幕生成工具2.0
+# 时间码字幕生成工具3.0
 
 把本地音频、带音轨的视频转为带时间码字幕，供 Codex 制作视频，并在剪映中按原视频时间线替换画面。
 
 ## 交付文件
 
+Skill 默认交付 `当期中文主题_时间码字幕包.zip`，包内文件放在根目录。把 ZIP 交给 Codex 后，由 Codex 直接读取其中所需文件。剪映使用包内的 SRT。
+
 | 文件 | 用途 |
 | --- | --- |
-| `当期中文主题_自动时间码字幕.srt` | 可导入剪映的句级字幕 |
-| `当期中文主题_自动动效时间轴.json` | 兼容 Remotion `Caption[]` 的句子与词元时间，附绝对起止帧 |
-| `当期中文主题_视频对齐信息.json` | 原视频总时长、目标帧率、总帧数、停顿间隙和待复核位置 |
+| `自动时间码字幕.srt` | 可导入剪映的句级字幕 |
+| `自动动效时间轴.json` | 兼容 Remotion `Caption[]` 的句子与词元时间，附绝对起止帧 |
+| `视频对齐信息.json` | 原视频总时长、目标帧率、总帧数、停顿间隙和待复核位置 |
 
-三份文件使用同一份当期文案的中文主题，例如 `2027年买新房还是二手房_自动时间码字幕.srt`。Skill 优先使用当期已确认的标题或期名，否则从文案概括中文主题；只有媒体时先临时识别，再根据正文确定主题并统一归档。不以英文媒体名、随机编号或哈希作为最终文件名。
+Skill 优先使用当期已确认的标题或期名，否则从文案概括中文主题。只有媒体时先在系统临时目录识别，再根据包内字幕正文确定最终主题并归档。
 
 制作整片时读取 `视频对齐信息.json` 中的 `composition.fps` 和 `composition.durationInFrames`。字幕末尾只表示最后一句话结束，不能用它决定成片长度。所有时间都从原文件播放起点计算；保留开头、句间和尾部空白。拼接时不能把字幕段时长相加后紧接着排放。
 
@@ -18,14 +20,14 @@
 
 ## 使用
 
-Codex Skill 调用名保持为 `$generate-timestamped-subtitles`，界面名称为“时间码字幕生成工具2.0”。
+Codex Skill 调用名保持为 `$generate-timestamped-subtitles`，界面名称为“时间码字幕生成工具3.0”。
 
 ```bash
 node "<Skill目录>/scripts/doctor.mjs"
 node "<Skill目录>/scripts/run.mjs" "/完整路径/视频.MOV" "当期中文主题" "/输出目录"
 ```
 
-输出目录可以省略，默认输出到输入文件旁的 `字幕文件/`。输入文件名本身就是当期中文主题时，可以省略主题参数；英文名或随机编号的输入必须明确传入中文主题。视频默认沿用可确认的源帧率；纯音频或可变帧率视频默认以 30fps 规划生成视频。需要其他目标帧率时明确指定：
+输出目录可以省略，默认输出到输入文件旁的 `字幕文件/`。工程需要分开读取三份文件时可加 `--loose`。输入文件名本身就是当期中文主题时，可以省略主题参数；英文名或随机编号的输入必须明确传入中文主题。视频默认沿用可确认的源帧率；纯音频或可变帧率视频默认以 30fps 规划生成视频。需要其他目标帧率时明确指定：
 
 ```bash
 node "<Skill目录>/scripts/run.mjs" "/完整路径/视频.MOV" "当期中文主题" --fps 30000/1001
@@ -47,7 +49,7 @@ node "<Skill目录>/scripts/run.mjs" "/完整路径/视频.MOV" "当期中文主
 
 ## 依赖与安装
 
-需要 Node.js 18+、可执行的 ffmpeg、ffprobe、Whisper.cpp 1.5.5 和多语言 `small` 模型。已有程序和模型优先复用，本仓库不包含模型、可执行程序、用户视频、用户字幕或缓存。
+需要 Node.js 18+、可执行的 ffmpeg、ffprobe、Whisper.cpp 1.5.5 和多语言 `small` 模型。ZIP 交付还需要 Python 3 的 `zipfile` 和 `zlib` 标准库。在 macOS 和 Linux 上通过 `python3` 调用，Windows 支持 `py -3`、`python` 或 `python3`。已有程序和模型优先复用，本仓库不包含模型、可执行程序、用户视频、用户字幕或缓存。
 
 `doctor.mjs` 只读检查。已有完整环境时不需要安装 npm 运行包；可通过以下环境变量指定现有文件：
 
@@ -75,6 +77,6 @@ node --test scripts/alignment.test.mjs scripts/media-clock.test.mjs
 
 ## 版本与依据
 
-本仓库为 **2.0.0**。旧版保持在 [生成带时间码字幕原仓库](https://github.com/pensongchs/shengcheng-shijianma-zimu-skill)。两版分仓保留；本地使用 2.0 时保持原 Skill 调用名。
+工具版本为 **3.0.0**。视频对齐 JSON 的格式版本为 `2.0`，现有时间轴可直接读取。
 
 时间戳处理参考 [FFmpeg 时间戳选项](https://ffmpeg.org/ffmpeg.html) 与 [音频重采样过滤器](https://ffmpeg.org/ffmpeg-filters.html#aresample-1)。DTW 能力与边界限制参考 [Whisper.cpp 1.5.5](https://github.com/ggml-org/whisper.cpp/tree/v1.5.5)。

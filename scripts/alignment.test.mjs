@@ -51,6 +51,20 @@ test('缺失 DTW 时明确回退并列入复核，而不是静默丢字', () => 
   assert.equal(r.fineCaptions[0].timestampMs, null);
 });
 
+test('句首原始起点晚于 DTW 终点时使用相邻边界并列入复核', () => {
+  const r = build([segment('哪一年，而是十年以后。', 0, 2400, [
+    token('哪一年', 0, 370, 28), token('，', 370, 500, 48),
+    token('而', 800, 1000, 58), token('是', 1000, 1200, 74),
+    token('十年以后', 1200, 2200, 210), token('。', 2200, 2400, 220),
+  ])], 2400);
+  assert.deepEqual(r.captions.map((c) => c.text), ['哪一年，', '而是十年以后。']);
+  assert.equal(r.captions[1].startMs, 480);
+  assert.equal(r.fineCaptions[1].endMs, 580);
+  assert.equal(r.fineCaptions[1].timingSource, 'dtw-previous-anchor-fallback');
+  assert.equal(r.report.review.some((u) => u.text === '而'), true);
+  assert.match(r.report.warnings.join(''), /相邻 DTW 边界/);
+});
+
 test('保留多字词元与混合英文空格，不按字符长度分配时间', () => {
   const r = build([segment('看 A B', 0, 1000, [token('看', 0, 200, 20),
     token(' A', 200, 500, 50), token(' B', 500, 800, 80)])]);

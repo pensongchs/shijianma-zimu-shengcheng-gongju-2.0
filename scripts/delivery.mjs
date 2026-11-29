@@ -1,4 +1,38 @@
+import {execFileSync, spawnSync} from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import {frameRange} from './alignment.mjs';
+
+export const resolveZipPython = () => {
+  const candidates = process.platform === 'win32' ? [['py', '-3'], ['python'], ['python3']] : [['python3']];
+  return candidates.find(([command, ...args]) => spawnSync(command, [
+    ...args, '-c', 'import sys, zipfile, zlib; assert sys.version_info.major == 3',
+  ], {stdio: 'ignore'}).status === 0);
+};
+
+export const writeSubtitleZip = (zipPath, files, [python, ...pythonArgs]) => {
+  const stagingDir = fs.mkdtempSync(path.join(path.dirname(zipPath), '.subtitle-zip-'));
+  const stagingZip = path.join(stagingDir, 'subtitles.zip');
+  try {
+    execFileSync(python, [...pythonArgs, '-c', `
+import json
+import sys
+from zipfile import ZIP_DEFLATED, ZipFile
+
+files = json.loads(sys.stdin.buffer.read())
+with ZipFile(sys.argv[1], 'w', compression=ZIP_DEFLATED) as archive:
+    for name, content in files:
+        archive.writestr(name, content)
+with ZipFile(sys.argv[1]) as archive:
+    if archive.testzip() is not None:
+        raise ValueError('字幕包完整性检查失败')
+`, stagingZip], {input: JSON.stringify(files)});
+    fs.renameSync(stagingZip, zipPath);
+    return zipPath;
+  } finally {
+    fs.rmSync(stagingDir, {recursive: true, force: true});
+  }
+};
 
 // Keep the Remotion Caption[] interface; finer spoken units live inside each sentence.
 export const createVideoTimeline = ({captions, fineCaptions, report}) => {

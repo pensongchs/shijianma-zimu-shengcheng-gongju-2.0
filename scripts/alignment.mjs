@@ -92,7 +92,15 @@ export const buildTimeline = ({raw, durationMs, silences = [], fps = null}) => {
         && group.anchorMs <= segment.offsets.to + 250;
       let startMs = validDtw && phrase.length ? (previousAnchor ?? group.rawStartMs) : group.rawStartMs;
       let endMs = validDtw ? group.anchorMs : group.rawEndMs;
-      const timingSource = validDtw ? 'dtw-boundary-estimate' : 'token-offset-fallback';
+      let timingSource = validDtw ? 'dtw-boundary-estimate' : 'token-offset-fallback';
+      // A phrase's raw offset can follow its DTW end; use the adjacent DTW
+      // transition only when it provides a positive, non-overlapping interval.
+      if (validDtw && !phrase.length && startMs >= endMs && previousAnchor !== null
+        && previousAnchor < endMs && previousEnd < endMs) {
+        startMs = Math.max(previousEnd, previousAnchor);
+        timingSource = 'dtw-previous-anchor-fallback';
+        issues.push({text: group.text, segmentIndex, reason: '句首原始起点晚于 DTW 终点，使用相邻 DTW 边界，需要复核'});
+      }
       if (!validDtw) {
         fallbackCount++;
         if (group.anchorMs === previousAnchor) repeatedAnchorCount++;
@@ -155,6 +163,9 @@ export const buildTimeline = ({raw, durationMs, silences = [], fps = null}) => {
     || u.timingSource !== 'dtw-boundary-estimate').map((u) => ({text: u.text, startMs: u.startMs,
     endMs: u.endMs, confidence: u.confidence, timingSource: u.timingSource}));
   if (fallbackCount) warnings.push(`${fallbackCount} 个词元使用原始边界回退，需要复核。`);
+  if (units.some((u) => u.timingSource === 'dtw-previous-anchor-fallback')) {
+    warnings.push('部分句首使用相邻 DTW 边界回退，需要复核。');
+  }
   if (!silences.length) warnings.push('未检测到可用停顿，句子边缘未按静音修正；背景音乐可能影响停顿检测。');
   const sampleIndices = [...new Set([0, Math.floor(captions.length / 2), captions.length - 1,
     ...captions.map((c, i) => ({c, i})).filter(({c}) => c.confidence < 0.6).map(({i}) => i)])];
